@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>✨</title>
+<script src="https://telegram.org/js/telegram-web-app.js" async onload="Telegram.WebApp.ready();Telegram.WebApp.expand()"></script>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#05040b}
+  canvas{display:block;width:100%;height:100%;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const DISK_SPEED = 0.1;    // вращение большого диска
+const ORBIT_SPEED = 0.28;  // облёт маленьких галактик вокруг чёрной дыры
+const STARS = 24000;       // звёзд в диске (меньше = легче для телефона)
+
+const cv = document.getElementById('c');
+const gl = cv.getContext('webgl', {alpha:false, antialias:false, powerPreference:'high-performance'});
+
+// ---------- точки: x,y,z, r,g,b, размер, тип (0 = звезда, 1 = чёрная дыра) ----------
+const R = (a,b) => a + Math.random()*(b-a);
+const gauss = () => (Math.random()+Math.random()+Math.random()-1.5)/1.5;
+const rgb = h => [1,3,5].map(i => parseInt(h.slice(i,i+2),16)/255);
+const mix = (a,b,t) => a.map((v,k) => v+(b[k]-v)*Math.max(0,Math.min(1,t)));
+function dot(list,x,y,z,col,size,k=1,type=0){ list.push(x,y,z, col[0]*k,col[1]*k,col[2]*k, size, type); }
+
+// небо
+const sky = [];
+for (let i=0;i<2600;i++)
+  dot(sky, R(-6,6), R(-7,7), 0, mix([1,1,1], rgb(Math.random()<.5?'#8fb4ff':'#ffd0a0'), Math.random()),
+      Math.random()<.985 ? R(.012,.032) : R(.05,.1), R(.4,1));
+
+// большой диск с дырой в середине
+const disk = [];
+const cream = rgb('#ffe2b0'), brown = rgb('#c4725a'), violet = rgb('#7a55c8'), blue = rgb('#3f6dff');
+for (let i=0;i<STARS;i++){
+  const u = Math.pow(Math.random(),1.15), r = .45 + u*2.0;
+  const col = u<.35 ? mix(cream,brown,u/.35) : u<.7 ? mix(brown,violet,(u-.35)/.35) : mix(violet,blue,(u-.7)/.2);
+  const young = u>.25 && Math.random()<.025;          // молодые голубые звёзды
+  dot(disk, r + gauss()*.14, R(0,6.283), gauss()*.05*(1.2-u),
+      young ? rgb('#bfe0ff') : col, young ? R(.035,.065) : R(.018,.048), young ? .9 : (1-u*.35)*.5, 2);
+}
+
+// чёрная дыра и раскалённое кольцо вокруг неё
+const hole = [], ring = [];
+dot(hole,0,0,0,[1,1,1],1.6,1,1);
+for (let i=0;i<2600;i++){
+  const u = Math.pow(Math.random(),2.2), r = .36 + u*.3, a = R(0,6.283);
+  dot(ring, r, a, gauss()*.012, mix(rgb('#fff6e0'), rgb('#ff7a30'), u*1.6), R(.015,.045), .5, 3);
+}
+
+// маленькие галактики
+function mini(inner, outer){
+  const list = [];
+  for (let i=0;i<650;i++){
+    const u = Math.random(), a = (i%2)*Math.PI + u*4.5 + gauss()*.7;
+    dot(list, Math.cos(a)*u*.34, gauss()*.015, Math.sin(a)*u*.34, mix(rgb(inner),rgb(outer),u), R(.015,.04), .8);
+  }
+  dot(list,0,0,0,rgb(inner),.28,.8);
+  dot(list,0,0,0,[1,1,1],.1,1);
+  return list;
+}
+//            радиус орбиты, размер, начальный угол, цвета
+const orbits = [
+  [ .95, .65, 0.0, '#fff0d0','#ff9a50'],
+  [1.30, .80, 2.4, '#e8f0ff','#4f86ff'],
+  [1.65, .95, 4.3, '#ffe0f4','#d65bff'],
+  [2.00, .75, 1.2, '#e0fff6','#35d0b0'],
+  [2.35, 1.0, 5.3, '#fff0e0','#ff5f7a'],
+  [2.70, .85, 3.4, '#eef0ff','#8a7dff'],
+];
+
+// ---------- шейдеры ----------
+const VS = `
+attribute vec3 p; attribute vec3 col; attribute float size; attribute float type;
+uniform float angle, unit, scale, flat_, time;
+uniform vec2 view; uniform vec3 center;
+varying vec3 vCol; varying float vType;
+void main(){
+  float c = cos(angle), s = sin(angle);
+  vec3 local = vec3(p.x*c - p.z*s, p.y, p.x*s + p.z*c);
+  vec3 vel = vec3(0.0);
+  float light = 1.0;
+  if (type > 2.5){
+    // диск вокруг чёрной дыры: угловая скорость по Кеплеру
+    float a = p.y + time*.32*pow(p.x, -1.5);
+    local = vec3(cos(a)*p.x, p.z, sin(a)*p.x);
+    vel = vec3(-sin(a), 0.0, cos(a));
+  } else if (type > 1.5){
+    // волна плотности: звёзды идут по орбитам (ближние быстрее)
+    // и скучиваются в спиральных рукавах, проходя сквозь них
+    float a = p.y + time*.16/(p.x + .25);
+    float wave = 2.0*(a - log(p.x)*2.4 + time*.035);
+    a -= .32*sin(wave);
+    local = vec3(cos(a)*p.x, p.z, sin(a)*p.x);
+    light = 1.0 + .35*cos(wave) - .6*smoothstep(.6, 1.0, sin(wave + .4));   // рукава и пыль
+  }
+  vec3 q = local*scale + center;
+  if (flat_ < .5){
+    q = vec3(q.x, q.y*.85 - q.z*.53, q.y*.53 + q.z*.85);   // наклон плоскости
+    q.xy = mat2(.91,-.41,.41,.91)*q.xy;                    // поворот по диагонали
+    q.z *= .5;
+    // эффект Доплера: сторона, летящая к нам, ярче и белее
+    float toward = -(vel.z*.85)*step(2.5, type);
+    light *= 1.0 + toward*.8;
+    // то, что позади чёрной дыры, она заслоняет
+    if (type > 1.5 && q.z > 0.0 && length(q.xy) < .43) light = 0.0;
+  }
+  float persp = 7.0/(7.0 + q.z);
+  gl_Position = vec4(q.xy*unit*persp/view*2.0, 0.0, 1.0);
+  gl_PointSize = max(1.5, size*scale*unit*persp);
+  if (flat_ > .5) light = .85 + .15*sin(time*1.7 + p.x*40.0 + p.y*23.0);  // мерцание
+  vCol = col*light; vType = type < 1.5 ? type : 0.0;
+}`;
+const FS = `
+precision mediump float;
+varying vec3 vCol; varying float vType;
+void main(){
+  float d = length(gl_PointCoord - .5)*2.0;
+  if (vType > .5){
+    // тень, фотонное кольцо и дуга света, изогнутого гравитацией
+    vec2 v = (gl_PointCoord - .5)*2.0;
+    v.y = -v.y;
+    v = mat2(.91,.41,-.41,.91)*v;               // выравниваем по наклону диска
+    float body = 1.0 - smoothstep(.41, .44, d);
+    float rim = exp(-pow((d - .45)*34.0, 2.0));
+    float up = smoothstep(-.35, .7, v.y/max(d, .001));
+    float arc = exp(-pow((d - .56)*11.0, 2.0))*up;
+    float low = exp(-pow((d - .50)*22.0, 2.0))*(1.0 - up)*.35;
+    float glow = exp(-max(d - .45, 0.0)*7.0)*.25*(1.0 - body)*(1.0 - smoothstep(.8, 1.0, d));
+    float side = 1.0 - .35*v.x/max(d, .001);
+    vec3 light = (vec3(1.0,.9,.7)*rim + vec3(1.0,.62,.25)*(arc + low) + vec3(1.0,.45,.15)*glow)*side;
+    gl_FragColor = vec4(light, body);
+  } else {
+    float a = max(0.0, 1.0 - d);
+    a *= a*(3.0 - 2.0*a);
+    gl_FragColor = vec4(vCol*a, a);
+  }
+}`;
+
+let loc, buf;
+function init(){
+  const program = gl.createProgram();
+  for (const [type,src] of [[gl.VERTEX_SHADER,VS],[gl.FRAGMENT_SHADER,FS]]){
+    const s = gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+    gl.attachShader(program,s);
+  }
+  gl.linkProgram(program); gl.useProgram(program);
+  loc = {};
+  for (const k of ['p','col','size','type']) loc[k] = gl.getAttribLocation(program,k);
+  for (const k of ['angle','unit','scale','flat_','view','center','time']) loc[k] = gl.getUniformLocation(program,k);
+  const make = data => {
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+    return {b, count:data.length/8};
+  };
+  buf = {sky:make(sky), disk:make(disk), hole:make(hole), ring:make(ring),
+         minis: orbits.map(o => make(mini(o[3],o[4])))};
+  gl.clearColor(.02,.016,.043,1);
+  gl.enable(gl.BLEND);
+  size();
+}
+function size(){
+  const d = Math.min(devicePixelRatio||1, 2);
+  cv.width = Math.round(innerWidth*d); cv.height = Math.round(innerHeight*d);
+  gl.viewport(0,0,cv.width,cv.height);
+  gl.uniform2f(loc.view, cv.width, cv.height);
+  gl.uniform1f(loc.unit, Math.min(cv.width/4.2, cv.height/5.6));
+}
+function draw(obj, angle=0, center=[0,0,0], scale=1, flat=0){
+  gl.bindBuffer(gl.ARRAY_BUFFER,obj.b);
+  [['p',3,0],['col',3,12],['size',1,24],['type',1,28]].forEach(([k,len,off]) => {
+    gl.enableVertexAttribArray(loc[k]);
+    gl.vertexAttribPointer(loc[k],len,gl.FLOAT,false,32,off);
+  });
+  gl.uniform1f(loc.angle, angle);
+  gl.uniform3fv(loc.center, center);
+  gl.uniform1f(loc.scale, scale);
+  gl.uniform1f(loc.flat_, flat);
+  gl.drawArrays(gl.POINTS,0,obj.count);
+}
+function frame(now){
+  const t = now/1000;
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.blendFunc(gl.ONE, gl.ONE);                 // свечение
+  draw(buf.sky, 0, [0,0,0], 1, 1);
+  gl.uniform1f(loc.time, t*DISK_SPEED*10.0);
+  draw(buf.disk);
+
+  // где сейчас каждая маленькая галактика (чем ближе к дыре, тем быстрее)
+  const minis = orbits.map(([r,s,a0],i) => {
+    const e = .18 + (i%3)*.08, turn = i*1.9;
+    const M = a0 + t*ORBIT_SPEED*Math.pow(1.5/r, 1.5);
+    let E = M;
+    for (let k=0;k<5;k++) E -= (E - e*Math.sin(E) - M)/(1 - e*Math.cos(E));
+    const x = r*(Math.cos(E) - e), z = r*Math.sqrt(1 - e*e)*Math.sin(E);
+    const lift = Math.sin(Math.atan2(z,x) + i)*.12;
+    return {i, s, pos:[x*Math.cos(turn) - z*Math.sin(turn), lift, x*Math.sin(turn) + z*Math.cos(turn)]};
+  });
+  const show = m => draw(buf.minis[m.i], t*.5, m.pos, m.s);
+
+  minis.filter(m => m.pos[2] > 0).forEach(show);      // позади дыры
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  draw(buf.hole);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  draw(buf.ring);
+  minis.filter(m => m.pos[2] <= 0).forEach(show);     // перед дырой
+  requestAnimationFrame(frame);
+}
+addEventListener('resize', size);
+cv.addEventListener('webglcontextlost', e => e.preventDefault());
+cv.addEventListener('webglcontextrestored', init);
+init();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
